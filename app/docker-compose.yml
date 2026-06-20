@@ -1,0 +1,95 @@
+name: word-fighter
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-wordfighter}
+      POSTGRES_USER: ${POSTGRES_USER:-wordfighter}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-wordfighter}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-wordfighter}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - wordfighter-db:/var/lib/postgresql/data
+      - ./infra/db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: development
+      SERVER_PORT: 8000
+      DATABASE_URL: postgres://${POSTGRES_USER:-wordfighter}:${POSTGRES_PASSWORD:-wordfighter}@db:5432/${POSTGRES_DB:-wordfighter}
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-local-word-fighter-secret-change-me}
+      ACCESS_TOKEN_HOURS: ${ACCESS_TOKEN_HOURS:-12}
+      WS_TICKET_SECONDS: ${WS_TICKET_SECONDS:-60}
+      TICK_RATE_HZ: ${TICK_RATE_HZ:-20}
+      SNAPSHOT_RATE_HZ: ${SNAPSHOT_RATE_HZ:-10}
+      ROUND_SECONDS: ${ROUND_SECONDS:-60}
+      COUNTDOWN_SECONDS: ${COUNTDOWN_SECONDS:-3}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    develop:
+      watch:
+        - action: sync
+          path: ./server/src
+          target: /app/server/src
+        - action: sync
+          path: ./shared/src
+          target: /app/shared/src
+        - action: rebuild
+          path: ./server/package.json
+
+  client:
+    build:
+      context: .
+      dockerfile: client/Dockerfile
+    restart: unless-stopped
+    environment:
+      WORD_FIGHTER_PORT: ${WORD_FIGHTER_PORT:-8080}
+    depends_on:
+      - server
+    develop:
+      watch:
+        - action: sync
+          path: ./client/src
+          target: /app/client/src
+        - action: sync
+          path: ./shared/src
+          target: /app/shared/src
+        - action: rebuild
+          path: ./client/package.json
+
+  edge:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:${WORD_FIGHTER_PORT:-8080}:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - server
+      - client
+
+volumes:
+  wordfighter-db:
